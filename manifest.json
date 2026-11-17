@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "FH-Rooms: Extended",
+  "version": "1.0",
+  "description": "rooms.fh-dortmund.de just usable",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://rooms.fh-dortmund.de/*"
+      ],
+      "js": [
+        "script.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
