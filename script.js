@@ -47,6 +47,12 @@
       .rcc-box input[type=checkbox] { width:1rem; height:1rem; accent-color:#f97316; cursor:pointer; }
       .rcc-box .rcc-check { display:flex; align-items:center; gap:.375rem; margin-left:.5rem; cursor:pointer; }
       .rcc-box select:focus-visible, .rcc-box input:focus-visible { outline:2px solid #f97316; outline-offset:2px; }
+      .rcc-hidden { display:none !important; }
+      .rcc-bar { display:flex; flex-wrap:wrap; padding-top:.5rem; }
+      .rcc-state { margin-left:.5rem; font-weight:400; opacity:.85; white-space:nowrap; }
+      .rcc-card-book { display:flex; align-items:center; justify-content:center; gap:.25rem; padding:.375rem .75rem;
+        font-size:.875rem; font-weight:500; color:#fff; text-decoration:none; transition:filter .2s; }
+      .rcc-card-book:hover { filter:brightness(1.1); }
       @media (max-width:639px) {
         .rcc-box { width:100%; margin-right:0; }
         .rcc-box .rcc-body { justify-content:center; flex-wrap:wrap; }
@@ -206,20 +212,30 @@
   /* ---------- People selector ---------- */
   const PEOPLE_KEY = 'rcc-people-v2';
 
+  // "4 Arbeitsplätze" / "2 Sitzplätze" from a room's equipment list
+  const readEquipment = (root) => {
+    let desks = 0;
+    let seats = 0;
+    root.querySelectorAll('li').forEach((li) => {
+      const txt = li.textContent.replace(/\s+/g, ' ').trim();
+      let m = txt.match(/^(\d+)\s*Arbeitsplätze/);
+      if (m) desks = Number(m[1]);
+      m = txt.match(/^(\d+)\s*Sitzplätze/);
+      if (m) seats = Number(m[1]);
+    });
+    return { desks, seats };
+  };
+
   const readCapacities = () => {
     const map = {};
+    // Room plan: one hidden <template> per room
     document.querySelectorAll('template[id^="room-properties-template-"]').forEach((t) => {
       const id = t.id.replace('room-properties-template-', '');
-      let desks = 0;
-      let seats = 0;
-      t.content.querySelectorAll('li').forEach((li) => {
-        const txt = li.textContent.replace(/\s+/g, ' ').trim();
-        let m = txt.match(/^(\d+)\s*Arbeitsplätze/);
-        if (m) desks = Number(m[1]);
-        m = txt.match(/^(\d+)\s*Sitzplätze/);
-        if (m) seats = Number(m[1]);
-      });
-      map[id] = { desks, seats, type: (t.dataset.roomDescription || '').trim() };
+      map[id] = { ...readEquipment(t.content), type: (t.dataset.roomDescription || '').trim() };
+    });
+    // Raumliste / Dashboard: one card per room
+    getCards().forEach((c) => {
+      map[c.key] = c.cap;
     });
     return map;
   };
@@ -255,6 +271,19 @@
       const ok = total >= min && total <= max && matchesType(type, cap.type);
       el.style.opacity = ok ? '' : '0.15';
       el.style.pointerEvents = ok ? '' : 'none';
+    });
+    // Raumliste / Dashboard: hide cards that don't match
+    getCards().forEach((card) => {
+      const cap = card.cap;
+      const total = onlyDesks.checked ? cap.desks : cap.desks + cap.seats;
+      const ok = total >= min && total <= max && matchesType(type, cap.type);
+      if (pageType() === 'dashboard') {
+        // Dashboard: keep every room visible, just gray out the ones that don't fit
+        card.filteredOut = !ok;
+        styleDashboardCard(card);
+      } else {
+        card.el.classList.toggle('rcc-hidden', !ok);
+      }
     });
   };
 
@@ -415,34 +444,70 @@
     }
   };
 
+  /* ---------- Which page are we on? ---------- */
+  const pageType = () => {
+    if (document.getElementById('room-plan')) return 'plan';
+    if (location.pathname.startsWith('/workspace/group/') && document.querySelector('main article')) {
+      return 'list';
+    }
+    if (document.querySelector('button[onclick*="/workspace/day/"]')) return 'dashboard';
+    return null;
+  };
+
+  const findHeadingBox = (text) => {
+    const heading = [...document.querySelectorAll('h3')].find((h) => h.textContent.trim() === text);
+    return heading && heading.closest('.bg-white');
+  };
+
   /* ---------- Inject boxes next to the date box ---------- */
   const addBoxes = () => {
-    if (!document.getElementById('room-plan')) return; // only on the room plan page
     if (document.getElementById('rcc-time-box')) return;
+    const page = pageType();
+    if (!page) return;
 
-    const heading = [...document.querySelectorAll('h3')].find(
-      (h) => h.textContent.trim() === 'Datum'
-    );
-    const dateBox = heading && heading.closest('.bg-white');
-    if (!dateBox) return;
+    let refBox;
+    let place;
+    if (page === 'plan' || page === 'list') {
+      // Next to the "Datum" box
+      refBox = findHeadingBox('Datum');
+      if (!refBox) return;
+      place = (boxes) => {
+        let prev = refBox;
+        boxes.forEach((b) => {
+          prev.insertAdjacentElement('afterend', b);
+          prev = b;
+        });
+      };
+    } else {
+      // Dashboard: own row above the "Raumübersicht" section
+      refBox = findHeadingBox('Raumübersicht');
+      if (!refBox || !refBox.parentElement) return;
+      place = (boxes) => {
+        const bar = document.createElement('div');
+        bar.className = 'rcc-bar';
+        bar.append(...boxes);
+        refBox.parentElement.insertAdjacentElement('beforebegin', bar);
+      };
+    }
 
     injectStyles();
 
     const timeBox = buildTimeBox();
     const peopleBox = buildPeopleBox();
     const typeBox = buildTypeBox();
-    dateBox.insertAdjacentElement('afterend', timeBox);
-    timeBox.insertAdjacentElement('afterend', peopleBox);
-    peopleBox.insertAdjacentElement('afterend', typeBox);
+    place([timeBox, peopleBox, typeBox]);
 
-    const container = dateBox.parentElement;
-    container.style.justifyContent = 'flex-start';
-    const others = [...container.children].filter(
-      (c) => c !== dateBox && c !== timeBox && c !== peopleBox && c !== typeBox
-    );
-    if (others[0]) others[0].style.marginLeft = 'auto';
-    dateBox.style.marginRight = '1rem';
+    if (page === 'plan') {
+      const container = refBox.parentElement;
+      container.style.justifyContent = 'flex-start';
+      const others = [...container.children].filter(
+        (c) => c !== refBox && c !== timeBox && c !== peopleBox && c !== typeBox
+      );
+      if (others[0]) others[0].style.marginLeft = 'auto';
+      refBox.style.marginRight = '1rem';
+    }
 
+    const dateBox = refBox;
     syncTheme(dateBox);
     new MutationObserver(() => syncTheme(dateBox)).observe(document.documentElement, {
       attributes: true,
@@ -718,10 +783,259 @@
     history.replaceState(null, '', location.pathname + location.search);
   };
 
+  /* ---------- Raumliste + Dashboard ---------- */
+  // The room list (/workspace/group/<group>/<date>) has one <article> per room
+  // and one row per bookable desk: its booked times and its "book" link.
+  const parseSlot = (text) => {
+    const m = text.match(/(\d{1,2}):(\d{2})\s*[–-]\s*(\d{1,2}):(\d{2})/);
+    return m ? [Number(m[1]) * 60 + Number(m[2]), Number(m[3]) * 60 + Number(m[4])] : null;
+  };
+
+  const parseRoomList = (root) =>
+    [...root.querySelectorAll('main article')]
+      .map((article) => {
+        const h3 = article.querySelector('h3');
+        if (!h3) return null;
+        const typeEl = article.querySelector('span.break-words');
+        const units = [];
+        // Desks that are fully booked for the day link to the room's day page
+        // (/workspace/day/<roomId>/...) instead of /workspace/book/<deskId>/...
+        const links = article.querySelectorAll('a[href*="/workspace/book/"], a[href*="/workspace/day/"]');
+        links.forEach((link, i, all) => {
+          const m = link
+            .getAttribute('href')
+            .match(/\/workspace\/(book|day)\/(\d+)\/(\d{4}-\d{2}-\d{2})/);
+          if (!m) return;
+          const row = link.parentElement;
+          let deskId = m[1] === 'book' ? Number(m[2]) : null;
+          // Rooms with a single bookable unit are booked under their room id
+          if (deskId === null && all.length === 1) deskId = Number(m[2]);
+          units.push({
+            deskId,
+            roomId: m[1] === 'day' ? Number(m[2]) : null,
+            date: m[3],
+            slots: [...row.querySelectorAll('.tabular-nums')]
+              .map((el) => parseSlot(el.textContent))
+              .filter(Boolean),
+            link,
+            status: row.querySelector('div.flex-1.border'),
+          });
+        });
+        return {
+          name: h3.textContent.trim(),
+          cap: { ...readEquipment(article), type: typeEl ? typeEl.textContent.trim() : '' },
+          el: article,
+          units,
+        };
+      })
+      .filter(Boolean);
+
+  // Dashboard: one <button> per room that opens /workspace/day/<roomId>/<date>
+  const parseDashboard = () =>
+    [...document.querySelectorAll('button[onclick*="/workspace/day/"]')].map((btn) => {
+      const typeEl = btn.querySelector('span.break-words');
+      const status = btn.querySelector('div.flex-1.border');
+      const h5 = btn.querySelector('h5');
+      return {
+        name: (btn.getAttribute('title') || (h5 && h5.textContent) || '').trim(),
+        cap: { ...readEquipment(btn), type: typeEl ? typeEl.textContent.trim() : '' },
+        el: btn.closest('li') || btn,
+        btn,
+        status,
+        arrow: status && status.nextElementSibling,
+        units: null, // filled in from the fetched room list
+      };
+    });
+
+  let cards = null;
+  const getCards = () => {
+    if (cards && cards.length) return cards;
+    const page = pageType();
+    const list = page === 'list' ? parseRoomList(document) : page === 'dashboard' ? parseDashboard() : [];
+    cards = list.map((c) => ({ ...c, key: `card:${c.name}` }));
+    return cards;
+  };
+
+  const FREE_STYLE = { bg: '#86efac', fg: '#14532d' }; // green-300 / green-900
+  const BUSY_STYLE = { bg: '#fca5a5', fg: '#7f1d1d' }; // red-300 / red-900
+  const paintBox = (el, free) => {
+    if (!el) return;
+    const s = free ? FREE_STYLE : BUSY_STYLE;
+    el.style.backgroundColor = s.bg;
+    el.style.color = s.fg;
+    el.style.borderColor = s.fg;
+  };
+
+  // Small "Frei 09:00–11:00" note next to the page's own label
+  const setStateLabel = (statusBox, text) => {
+    if (!statusBox) return;
+    const host = statusBox.querySelector('.flex.items-center') || statusBox;
+    let span = host.querySelector('.rcc-state');
+    if (!span) {
+      span = document.createElement('span');
+      span.className = 'rcc-state';
+      host.appendChild(span);
+    }
+    if (span.textContent !== text) span.textContent = text;
+  };
+
+  const bookHref = (deskId, date) => {
+    const { start, end } = getRange();
+    return `/workspace/book/${deskId}/${date}#${BOOK_HASH}=${toTime(start)}-${toTime(end)}`;
+  };
+
+  // Booking page with the selected time; day view if the desk id is unknown
+  const unitHref = (u) =>
+    u.deskId !== null ? bookHref(u.deskId, u.date) : `/workspace/day/${u.roomId}/${u.date}`;
+
+  // Dashboard: gray out rooms that don't match the filters
+  // (booked rooms stay normal, their status just shows red)
+  const styleDashboardCard = (card) => {
+    const dim = Boolean(card.filteredOut);
+    card.el.style.opacity = dim ? '0.45' : '';
+    card.el.style.filter = dim ? 'grayscale(1)' : '';
+  };
+
+  let dashboardState = null; // null | 'loading' | 'ok' | 'error'
+
+  const renderCards = () => {
+    const page = pageType();
+    if (page !== 'list' && page !== 'dashboard') return;
+    const { start, end } = getRange();
+    const rangeText = `${toTime(start)}–${toTime(end)}`;
+
+    getCards().forEach((card) => {
+      if (page === 'list') {
+        // Every desk row: color by the selected range, book link carries the time
+        let firstFree = null;
+        card.units.forEach((u) => {
+          const free = !overlaps(u.slots, start, end);
+          if (free && !firstFree) firstFree = u;
+          // Desk row + its book button: green/red like the slot overview
+          paintBox(u.status, free);
+          paintBox(u.link, free);
+          setStateLabel(u.status, `${free ? 'Frei' : 'Belegt'} ${rangeText}`);
+          // Keep the site's own link for fully booked desks (it points to the day view)
+          if (u.roomId === null) {
+            u.link.setAttribute('href', bookHref(u.deskId, u.date));
+            u.link.title = `Buchen (${rangeText})`;
+          }
+        });
+        if (!card.units.length) return;
+
+        // Rooms without any free desk in the range are grayed out
+        card.el.style.opacity = firstFree ? '' : '0.45';
+        card.el.style.filter = firstFree ? '' : 'grayscale(1)';
+
+        // Extra "Buchen" button below the room name (left column)
+        const nameCol = card.el.querySelector('h3') && card.el.querySelector('h3').parentElement;
+        if (!nameCol) return;
+        let btn = nameCol.querySelector(':scope > .rcc-card-book');
+        if (!btn) {
+          btn = document.createElement('a');
+          btn.className = 'rcc-card-book';
+          btn.style.marginTop = '.75rem';
+          btn.style.display = 'inline-flex';
+          btn.textContent = 'Buchen';
+          nameCol.appendChild(btn);
+        }
+        const unit = firstFree || card.units.find((u) => u.deskId !== null) || card.units[0];
+        btn.setAttribute('href', unitHref(unit));
+        btn.style.backgroundColor = firstFree ? '#f97316' : '#6b7280';
+        btn.title = firstFree
+          ? `Buchung für ${rangeText} öffnen`
+          : `Im Zeitraum ${rangeText} ist kein Platz frei`;
+        return;
+      }
+
+      // Dashboard
+      if (dashboardState !== 'ok' || !card.units || !card.units.length) return;
+      const freeUnits = card.units.filter((u) => !overlaps(u.slots, start, end));
+      const free = freeUnits.length > 0;
+      paintBox(card.status, free);
+      paintBox(card.arrow, free);
+      card.full = !free;
+      styleDashboardCard(card);
+      const label =
+        card.units.length > 1
+          ? `${freeUnits.length}/${card.units.length} frei ${rangeText}`
+          : `${free ? 'Frei' : 'Belegt'} ${rangeText}`;
+      setStateLabel(card.status, label);
+
+      // "Buchen" bar directly under the card
+      let link = card.el.querySelector(':scope > .rcc-card-book');
+      if (!link) {
+        link = document.createElement('a');
+        link.className = 'rcc-card-book';
+        link.textContent = 'Buchen';
+        card.el.style.flexDirection = 'column';
+        card.el.appendChild(link);
+      }
+      const unit = freeUnits[0] || card.units.find((u) => u.deskId !== null) || card.units[0];
+      link.setAttribute('href', unitHref(unit));
+      link.style.backgroundColor = free ? '#f97316' : '#6b7280';
+      link.title = free
+        ? `Buchung für ${rangeText} öffnen`
+        : `Im Zeitraum ${rangeText} ist kein Platz frei`;
+    });
+  };
+
+  // Dashboard: bookings + desk ids come from the group room list(s) it links to
+  const loadDashboardData = () => {
+    if (dashboardState) return;
+    dashboardState = 'loading';
+    const urls = [
+      ...new Set(
+        [...document.querySelectorAll('a[href*="/workspace/group/"]')]
+          .map((a) => new URL(a.getAttribute('href'), location.href))
+          .filter((u) => u.origin === location.origin && !u.pathname.includes('/view/'))
+          .map((u) => u.pathname)
+      ),
+    ];
+    Promise.all(
+      urls.map((url) =>
+        fetch(url, { credentials: 'same-origin' })
+          .then((res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.text();
+          })
+          .then((html) => parseRoomList(new DOMParser().parseFromString(html, 'text/html')))
+          .catch((e) => {
+            console.warn('[FH-Rooms] Could not load room list', url, e);
+            return [];
+          })
+      )
+    ).then((lists) => {
+      const byName = new Map();
+      lists.flat().forEach((room) => byName.set(room.name, room));
+      getCards().forEach((card) => {
+        const room = byName.get(card.name);
+        card.units = room ? room.units : null;
+      });
+      dashboardState = byName.size ? 'ok' : 'error';
+      renderCards();
+    });
+  };
+
+  let cardsReady = false;
+  const initCards = () => {
+    if (cardsReady) return;
+    const page = pageType();
+    if ((page !== 'list' && page !== 'dashboard') || !getCards().length) return;
+    cardsReady = true;
+    if (page === 'dashboard') loadDashboardData();
+    renderCards();
+  };
+
+  document.addEventListener('rcc:timechange', () => {
+    if (cardsReady) renderCards();
+  });
+
   /* ---------- Run + keep alive ---------- */
   const run = () => {
     addBoxes();
     initAvailability();
+    initCards();
     applyFilters();
     enhanceModal();
   };
