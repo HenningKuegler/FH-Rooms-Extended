@@ -585,13 +585,148 @@
 
   document.addEventListener('rcc:timechange', paintAll);
 
+  /* ---------- "Buchen" button in the room details dialog ---------- */
+  // The selected time travels to the booking page in the URL hash,
+  // e.g. /workspace/book/157/2026-12-02#rcc-book=09:00-11:00
+  const BOOK_HASH = 'rcc-book';
+
+  // Desk to book: the clicked desk if there is one, otherwise the first desk
+  // that is free in the selected range (falls back to the first desk).
+  const pickDesk = (roomId, preferredDeskId) => {
+    const room = rooms && rooms.get(roomId);
+    if (!room || !room.circles.length) {
+      return preferredDeskId ? { deskId: preferredDeskId, free: null } : null;
+    }
+    const info = results.get(roomId);
+    const { start, end } = getRange();
+    const isFree = (i) => {
+      if (!info || info.status !== 'ok') return null; // unknown (still loading / error)
+      const cols = info.columns;
+      if (cols.length === room.circles.length) return !overlaps(cols[i].slots, start, end);
+      return !cols.every((col) => overlaps(col.slots, start, end));
+    };
+
+    if (preferredDeskId) {
+      const i = room.circles.findIndex((c) => c.deskId === preferredDeskId);
+      return { deskId: preferredDeskId, free: i >= 0 ? isFree(i) : null };
+    }
+    for (let i = 0; i < room.circles.length; i++) {
+      if (isFree(i) === true) return { deskId: room.circles[i].deskId, free: true };
+    }
+    return { deskId: room.circles[0].deskId, free: isFree(0) };
+  };
+
+  const enhanceModal = () => {
+    const content = document.getElementById('room-properties-modal-content');
+    if (!content || content.querySelector('.rcc-book-btn')) return;
+
+    const overview = content.querySelector('a[href*="/workspace/day/"]');
+    if (!overview) return;
+    const m = overview.getAttribute('href').match(/\/workspace\/day\/(\d+)\/(\d{4}-\d{2}-\d{2})/);
+    if (!m) return;
+    const [, roomId, date] = m;
+
+    // When a desk circle was clicked, the page fills its own (hidden) "Arbeitsplatz buchen" link
+    const native = content.querySelector('[data-room-properties-target]');
+    const nativeMatch =
+      native &&
+      !native.classList.contains('hidden') &&
+      (native.getAttribute('href') || '').match(/\/workspace\/book\/(\d+)\//);
+
+    const pick = pickDesk(roomId, nativeMatch ? Number(nativeMatch[1]) : null);
+    if (!pick) return; // e.g. room is blocked, nothing bookable
+    if (native) native.classList.add('hidden'); // ours replaces it
+
+    const { start, end } = getRange();
+    const rangeText = `${toTime(start)}–${toTime(end)}`;
+    const btn = document.createElement('a');
+    btn.className =
+      'rcc-book-btn ml-2 inline-flex items-center px-4 py-2 text-white font-medium text-sm transition-colors ' +
+      (pick.free === false ? 'bg-gray-600 hover:bg-gray-500' : 'bg-orange-500 hover:bg-orange-600');
+    btn.href = `/workspace/book/${pick.deskId}/${date}#${BOOK_HASH}=${toTime(start)}-${toTime(end)}`;
+    btn.textContent = 'Buchen';
+    btn.title =
+      pick.free === false
+        ? `Im Zeitraum ${rangeText} ist kein Platz frei`
+        : `Buchung für ${rangeText} öffnen`;
+    overview.insertAdjacentElement('afterend', btn);
+  };
+
+  /* ---------- Booking page: fill in start/end from the URL hash ---------- */
+  const readMaxDuration = () => {
+    const notice = document.getElementById('maxBookingDurationNotice');
+    const value = document.getElementById('maxBookingDurationValue');
+    if (!notice || !value || notice.classList.contains('hidden')) return null;
+    const t = value.textContent;
+    const h = t.match(/(\d+(?:[.,]\d+)?)\s*Stunde/);
+    const mm = t.match(/(\d+)\s*Minute/);
+    const total = (h ? parseFloat(h[1].replace(',', '.')) * 60 : 0) + (mm ? Number(mm[1]) : 0);
+    return total || null;
+  };
+
+  const prefillBooking = () => {
+    if (!location.pathname.startsWith('/workspace/book/')) return;
+    const m = location.hash.match(new RegExp(`${BOOK_HASH}=(\\d{1,2}:\\d{2})-(\\d{1,2}:\\d{2})`));
+    if (!m) return;
+    const startEl = document.getElementById('start');
+    const endEl = document.getElementById('end');
+    if (!startEl || !endEl) return;
+    // Rooms with fixed time slots hide the free time inputs: leave those alone
+    const freeInputs = document.getElementById('freeTimeInputs');
+    if (freeInputs && freeInputs.classList.contains('hidden')) return;
+
+    let s = toMinutes(m[1]);
+    let e = toMinutes(m[2]);
+    const notes = [];
+
+    // Today the page only allows a start from "now" on
+    if (startEl.min) {
+      const earliest = Math.ceil(toMinutes(startEl.min) / 5) * 5;
+      if (s < earliest) {
+        s = earliest;
+        notes.push(`Beginn auf ${toTime(s)} verschoben (frühestmöglicher Zeitpunkt).`);
+      }
+    }
+    const maxDur = readMaxDuration();
+    if (maxDur && e - s > maxDur) {
+      e = s + maxDur;
+      notes.push(`Ende auf ${toTime(e)} gekürzt (maximale Buchungsdauer).`);
+    }
+    if (endEl.max) e = Math.min(e, toMinutes(endEl.max));
+
+    if (e <= s) {
+      notes.length = 0;
+      notes.push('Der gewählte Zeitraum ist heute nicht mehr buchbar – Zeit bitte manuell wählen.');
+    } else {
+      [
+        [startEl, toTime(s)],
+        [endEl, toTime(e)],
+      ].forEach(([el, v]) => {
+        el.value = v;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+
+    if (notes.length) {
+      const p = document.createElement('p');
+      p.className = 'mt-1 text-sm text-orange-600 dark:text-orange-400';
+      p.textContent = notes.join(' ');
+      endEl.insertAdjacentElement('afterend', p);
+    }
+    // Drop the hash so a reload shows the page's own values again
+    history.replaceState(null, '', location.pathname + location.search);
+  };
+
   /* ---------- Run + keep alive ---------- */
   const run = () => {
     addBoxes();
     initAvailability();
     applyFilters();
+    enhanceModal();
   };
 
+  prefillBooking();
   run();
   new MutationObserver(run).observe(document.body, { childList: true, subtree: true });
 })();
