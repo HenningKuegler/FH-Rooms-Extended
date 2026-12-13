@@ -1,7 +1,7 @@
 {
   "manifest_version": 4,
   "name": "FH-Rooms: Extended",
-  "version": "1.2",
+  "version": "1.3",
   "description": "rooms.fh-dortmund.de just usable",
   "content_scripts": [
     {
