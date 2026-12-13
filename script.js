@@ -53,6 +53,19 @@
       .rcc-card-book { display:flex; align-items:center; justify-content:center; gap:.25rem; padding:.375rem .75rem;
         font-size:.875rem; font-weight:500; color:#fff; text-decoration:none; transition:filter .2s; }
       .rcc-card-book:hover { filter:brightness(1.1); }
+      .rcc-box button, #rcc-hint button { background:var(--rcc-ctl,#171717); color:var(--rcc-ctl-fg,#fff); border:0;
+        padding:.5rem .75rem; font-size:.875rem; font-weight:500; cursor:pointer; }
+      .rcc-box button:hover, #rcc-hint button:hover { background:color-mix(in srgb, var(--rcc-ctl,#171717) 85%, #fff); }
+      #rcc-extra { margin-right:1rem; }
+      #rcc-hint, #rcc-chain-out { background:var(--rcc-bg,#fff); color:var(--rcc-fg,#171717); margin-bottom:1rem;
+        padding:.5rem 1rem; font-size:.875rem; }
+      #rcc-hint { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; border-left:4px solid #f97316; }
+      #rcc-hint button { padding:.375rem .625rem; font-size:.8125rem; }
+      #rcc-hint:empty, #rcc-chain-out:empty { display:none; }
+      .rcc-chain { padding:.5rem 0; border-bottom:1px solid var(--rcc-border,#d4d4d4); }
+      .rcc-chain:last-child { border-bottom:0; }
+      .rcc-chain-title { font-weight:600; margin-bottom:.25rem; }
+      .rcc-chain a { display:block; text-decoration:underline; white-space:pre-wrap; }
       @media (max-width:639px) {
         .rcc-box { width:100%; margin-right:0; }
         .rcc-box .rcc-body { justify-content:center; flex-wrap:wrap; }
@@ -253,6 +266,22 @@
       ...Object.values(getCapacities()).map((c) => (onlyDesks ? c.desks : c.desks + c.seats))
     );
 
+  // Returns a function cap -> boolean for the current people / type filters
+  const makeFilter = () => {
+    const minInput = document.getElementById('rcc-people-min');
+    const maxInput = document.getElementById('rcc-people-max');
+    const onlyDesks = document.getElementById('rcc-people-desks');
+    if (!minInput || !maxInput || !onlyDesks) return () => true;
+    const min = Math.max(1, Number(minInput.value) || 1);
+    const max = Number(maxInput.value) || Infinity;
+    const typeSelect = document.getElementById('rcc-type');
+    const type = typeSelect ? typeSelect.value : '';
+    return (cap) => {
+      const total = onlyDesks.checked ? cap.desks : cap.desks + cap.seats;
+      return total >= min && total <= max && matchesType(type, cap.type);
+    };
+  };
+
   const applyFilters = () => {
     const minInput = document.getElementById('rcc-people-min');
     const maxInput = document.getElementById('rcc-people-max');
@@ -260,23 +289,17 @@
     if (!minInput || !maxInput || !onlyDesks) return;
     const caps = getCapacities();
 
-    const min = Math.max(1, Number(minInput.value) || 1);
-    const max = Number(maxInput.value) || Infinity;
-    const typeSelect = document.getElementById('rcc-type');
-    const type = typeSelect ? typeSelect.value : '';
+    const pass = makeFilter();
     document.querySelectorAll('#room-plan svg [data-room-details-id]').forEach((el) => {
       const cap = caps[el.dataset.roomDetailsId];
       if (!cap) return;
-      const total = onlyDesks.checked ? cap.desks : cap.desks + cap.seats;
-      const ok = total >= min && total <= max && matchesType(type, cap.type);
+      const ok = pass(cap);
       el.style.opacity = ok ? '' : '0.15';
       el.style.pointerEvents = ok ? '' : 'none';
     });
     // Raumliste / Dashboard: hide cards that don't match
     getCards().forEach((card) => {
-      const cap = card.cap;
-      const total = onlyDesks.checked ? cap.desks : cap.desks + cap.seats;
-      const ok = total >= min && total <= max && matchesType(type, cap.type);
+      const ok = pass(card.cap);
       if (pageType() === 'dashboard') {
         // Dashboard: keep every room visible, just gray out the ones that don't fit
         card.filteredOut = !ok;
@@ -467,10 +490,12 @@
 
     let refBox;
     let place;
+    let anchor = null; // element after which the hint / chain results are inserted
     if (page === 'plan' || page === 'list') {
       // Next to the "Datum" box
       refBox = findHeadingBox('Datum');
       if (!refBox) return;
+      anchor = refBox.parentElement;
       place = (boxes) => {
         let prev = refBox;
         boxes.forEach((b) => {
@@ -487,6 +512,7 @@
         bar.className = 'rcc-bar';
         bar.append(...boxes);
         refBox.parentElement.insertAdjacentElement('beforebegin', bar);
+        anchor = bar;
       };
     }
 
@@ -495,13 +521,24 @@
     const timeBox = buildTimeBox();
     const peopleBox = buildPeopleBox();
     const typeBox = buildTypeBox();
-    place([timeBox, peopleBox, typeBox]);
+    const chainBox = buildChainBox();
+    place([timeBox, peopleBox, typeBox, chainBox]);
+    if (anchor) {
+      const extra = document.createElement('div');
+      extra.id = 'rcc-extra';
+      const hint = document.createElement('div');
+      hint.id = 'rcc-hint';
+      const chainOut = document.createElement('div');
+      chainOut.id = 'rcc-chain-out';
+      extra.append(hint, chainOut);
+      anchor.insertAdjacentElement('afterend', extra);
+    }
 
     if (page === 'plan') {
       const container = refBox.parentElement;
       container.style.justifyContent = 'flex-start';
       const others = [...container.children].filter(
-        (c) => c !== refBox && c !== timeBox && c !== peopleBox && c !== typeBox
+        (c) => c !== refBox && c !== timeBox && c !== peopleBox && c !== typeBox && c !== chainBox && c.id !== 'rcc-extra'
       );
       if (others[0]) others[0].style.marginLeft = 'auto';
       refBox.style.marginRight = '1rem';
@@ -1031,6 +1068,296 @@
     if (cardsReady) renderCards();
   });
 
+  /* ---------- Unified room data (plan, room list, dashboard) ---------- */
+  // -> null while loading, else [{ id, label, cap, date, roomId, columns: [{ name, slots, deskId, roomId }] }]
+  const roomLabel = (roomId) => {
+    const t = document.getElementById(`room-properties-template-${roomId}`);
+    const el = t && t.content.querySelector('h1,h2,h3,h4,h5,strong,b');
+    const name = el && el.textContent.replace(/\s+/g, ' ').trim();
+    return name || `Raum ${roomId}`;
+  };
+
+  const getRoomData = () => {
+    const page = pageType();
+    const out = [];
+    if (page === 'plan') {
+      if (!rooms || !rooms.size || results.size < rooms.size) return null;
+      const caps = getCapacities();
+      rooms.forEach((room, roomId) => {
+        const info = results.get(roomId);
+        if (!info || info.status !== 'ok' || !caps[roomId]) return;
+        const same = info.columns.length === room.circles.length;
+        const fallbackDesk = room.circles[0] ? room.circles[0].deskId : null;
+        out.push({
+          id: roomId,
+          label: roomLabel(roomId),
+          cap: caps[roomId],
+          date: room.date,
+          roomId,
+          columns: info.columns.map((c, i) => ({
+            name: c.name,
+            slots: c.slots,
+            deskId: same ? room.circles[i].deskId : fallbackDesk,
+            roomId,
+          })),
+        });
+      });
+      return out;
+    }
+    if (page === 'list' || (page === 'dashboard' && dashboardState === 'ok')) {
+      getCards().forEach((card) => {
+        if (!card.units || !card.units.length) return;
+        out.push({
+          id: card.key,
+          label: card.name,
+          cap: card.cap,
+          date: card.units[0].date,
+          roomId: card.units[0].roomId,
+          columns: card.units.map((u, i) => ({
+            name: card.units.length > 1 ? `Platz ${i + 1}` : '',
+            slots: u.slots,
+            deskId: u.deskId,
+            roomId: u.roomId,
+          })),
+        });
+      });
+      return out;
+    }
+    return null;
+  };
+
+  const readNeed = () => {
+    const el = document.getElementById('rcc-people-min');
+    return Math.max(1, Number(el && el.value) || 1);
+  };
+
+  const freeColumns = (room, a, b) => room.columns.filter((c) => !overlaps(c.slots, a, b));
+  const roomFree = (room, a, b, need) => freeColumns(room, a, b).length >= Math.min(need, room.columns.length);
+
+  // Booking page with the segment's time; day view if the desk id is unknown
+  const segmentHref = (room, col, a, b) =>
+    col.deskId !== null && col.deskId !== undefined
+      ? `/workspace/book/${col.deskId}/${room.date}#${BOOK_HASH}=${toTime(a)}-${toTime(b)}`
+      : `/workspace/day/${col.roomId || room.roomId}/${room.date}`;
+
+  /* ---------- Hint: a small time adjustment would free more rooms ---------- */
+  const ADJ_STEP = 5;
+  const ADJ_MAX = 30;
+
+  const updateHint = () => {
+    const out = document.getElementById('rcc-hint');
+    if (!out) return;
+    out.textContent = '';
+    const data = getRoomData();
+    if (!data) return;
+    const pass = makeFilter();
+    const list = data.filter((r) => pass(r.cap));
+    const { start, end } = getRange();
+    const need = readNeed();
+    const count = (s, e) => list.filter((r) => roomFree(r, s, e, need)).length;
+    const base = count(start, end);
+
+    const options = [];
+    for (let d = ADJ_STEP; d <= ADJ_MAX; d += ADJ_STEP) {
+      [[d, 0], [0, d], [d, d]].forEach(([ds, de]) => {
+        const s = start + ds;
+        const e = end - de;
+        if (e - s < ADJ_STEP) return;
+        const gain = count(s, e) - base;
+        if (gain > 0) options.push({ s, e, gain, shift: ds + de });
+      });
+    }
+    if (!options.length) return;
+
+    // smallest adjustment with any gain, and the biggest gain within the limit
+    const smallest = options.slice().sort((a, b) => a.shift - b.shift || b.gain - a.gain)[0];
+    const biggest = options.slice().sort((a, b) => b.gain - a.gain || a.shift - b.shift)[0];
+    const picks = smallest === biggest ? [smallest] : [smallest, biggest];
+
+    const title = document.createElement('div');
+    title.className = 'rcc-chain-title';
+    title.textContent = `Tipp: kleine Zeitanpassung öffnet mehr Räume (aktuell ${base})`;
+    out.appendChild(title);
+    picks.forEach((o) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = `${toTime(o.s)}–${toTime(o.e)}: +${o.gain} ${o.gain > 1 ? 'Räume' : 'Raum'} (${o.shift} Min. kürzer)`;
+      btn.addEventListener('click', () => {
+        const si = document.getElementById('rcc-start');
+        const ei = document.getElementById('rcc-end');
+        if (!si || !ei) return;
+        si.value = toTime(o.s);
+        ei.value = toTime(o.e);
+        si.dispatchEvent(new Event('change'));
+      });
+      out.appendChild(btn);
+    });
+  };
+
+  // Recompute only when something relevant changed (the hint itself mutates the DOM)
+  let hintSig = '';
+  const refreshHint = () => {
+    const { start, end } = getRange();
+    const fv = ['rcc-people-min', 'rcc-people-max', 'rcc-people-desks', 'rcc-type']
+      .map((id) => {
+        const el = document.getElementById(id);
+        return el ? (el.type === 'checkbox' ? el.checked : el.value) : '';
+      })
+      .join('|');
+    const sig = [pageType(), start, end, fv, results.size, dashboardState, cardsReady].join('/');
+    if (sig === hintSig) return;
+    hintSig = sig;
+    updateHint();
+  };
+
+  /* ---------- Booking chains ---------- */
+  const CHAIN_KEY = 'rcc-chain-v1';
+  const CHAIN_STEP = 15;   // candidate switch times (minutes)
+  const CHAIN_LIMIT = 8;   // max. chains shown
+
+  // Free intervals of a room within [s,e] where at least `need` desks are free
+  const freeIntervals = (room, s, e, need) => {
+    const pts = new Set([s, e]);
+    room.columns.forEach((c) =>
+      c.slots.forEach(([a, b]) => {
+        if (a > s && a < e) pts.add(a);
+        if (b > s && b < e) pts.add(b);
+      })
+    );
+    const sorted = [...pts].sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      if (!roomFree(room, a, b, need)) continue;
+      if (out.length && out[out.length - 1][1] === a) out[out.length - 1][1] = b;
+      else out.push([a, b]);
+    }
+    return out;
+  };
+
+  const findChains = (data, start, end, minDur, need) => {
+    const pass = makeFilter();
+    const cand = [];
+    data.forEach((room) => {
+      if (!pass(room.cap)) return;
+      const iv = freeIntervals(room, start, end, need);
+      if (iv.length) cand.push({ room, iv });
+    });
+    const times = new Set([start, end]);
+    for (let t = Math.ceil(start / CHAIN_STEP) * CHAIN_STEP; t < end; t += CHAIN_STEP) times.add(t);
+    cand.forEach((r) => r.iv.forEach(([a, b]) => { times.add(a); times.add(b); }));
+    const T = [...times].sort((a, b) => a - b);
+
+    const fits = (r, a, b) => r.iv.some(([x, y]) => x <= a && y >= b);
+    const memo = new Map();
+    // fewest further segments needed to reach `end` from time index i, last room li
+    const f = (i, li) => {
+      if (T[i] === end) return 0;
+      const key = i * 10000 + (li + 1);
+      if (memo.has(key)) return memo.get(key);
+      let best = Infinity;
+      for (let j = i + 1; j < T.length; j++) {
+        if (T[j] - T[i] < minDur) continue;
+        for (let k = 0; k < cand.length; k++) {
+          if (k === li || !fits(cand[k], T[i], T[j])) continue;
+          const v = 1 + f(j, k);
+          if (v < best) best = v;
+        }
+      }
+      memo.set(key, best);
+      return best;
+    };
+
+    const best = f(0, -1);
+    if (!isFinite(best)) return [];
+    const chains = [];
+    const path = [];
+    const dfs = (i, li, left) => {
+      if (chains.length >= CHAIN_LIMIT) return;
+      if (T[i] === end) {
+        if (left === 0) chains.push(path.slice());
+        return;
+      }
+      if (left <= 0) return;
+      for (let j = T.length - 1; j > i; j--) { // longest segments first
+        if (T[j] - T[i] < minDur) continue;
+        for (let k = 0; k < cand.length; k++) {
+          if (k === li || !fits(cand[k], T[i], T[j])) continue;
+          if (f(j, k) !== left - 1) continue;
+          path.push({ room: cand[k].room, a: T[i], b: T[j] });
+          dfs(j, k, left - 1);
+          path.pop();
+          if (chains.length >= CHAIN_LIMIT) return;
+        }
+      }
+    };
+    dfs(0, -1, best);
+    return chains;
+  };
+
+  const renderChains = (out, chains, start, end, minDur, need) => {
+    out.textContent = '';
+    if (!chains.length) {
+      out.textContent = `Keine Kette gefunden (${toTime(start)}–${toTime(end)}, mind. ${minDur} Min. je Buchung).`;
+      return;
+    }
+    chains.forEach((chain, idx) => {
+      const row = document.createElement('div');
+      row.className = 'rcc-chain';
+      const h = document.createElement('div');
+      h.className = 'rcc-chain-title';
+      h.textContent = `Kette ${idx + 1} · ${chain.length} Buchung${chain.length > 1 ? 'en' : ''}`;
+      row.appendChild(h);
+      chain.forEach(({ room, a, b }) => {
+        const free = freeColumns(room, a, b);
+        const col = free[0];
+        const n = Math.min(need, room.columns.length);
+        const desk = n > 1 ? `${n} Plätze frei` : col.name;
+        const link = document.createElement('a');
+        link.href = segmentHref(room, col, a, b);
+        link.title = `Buchung ${toTime(a)}–${toTime(b)} öffnen`;
+        link.textContent = `${toTime(a)}–${toTime(b)}  ${room.label}${desk ? ` · ${desk}` : ''}`;
+        row.appendChild(link);
+      });
+      out.appendChild(row);
+    });
+  };
+
+  const buildChainBox = () => {
+    const state = load(CHAIN_KEY, { minDur: 60 });
+    const { box, body } = makeBox('rcc-chain-box', 'Buchungsketten');
+
+    const dur = document.createElement('input');
+    dur.type = 'number';
+    dur.id = 'rcc-chain-min';
+    dur.min = '15';
+    dur.max = '840';
+    dur.step = '15';
+    dur.value = String(Math.max(15, Number(state.minDur) || 60));
+    dur.addEventListener('input', () => save(CHAIN_KEY, { minDur: Number(dur.value) || 60 }));
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Ketten suchen';
+    btn.addEventListener('click', () => {
+      const out = document.getElementById('rcc-chain-out');
+      if (!out) return;
+      const data = getRoomData();
+      if (!data) {
+        out.textContent = 'Verfügbarkeiten werden noch geladen …';
+        return;
+      }
+      const { start, end } = getRange();
+      const minDur = Math.max(15, Number(dur.value) || 60);
+      const need = readNeed();
+      renderChains(out, findChains(data, start, end, minDur, need), start, end, minDur, need);
+    });
+
+    body.append(makeLabel('Min. Dauer (Min.)', 'rcc-chain-min'), dur, btn);
+    return box;
+  };
+
   /* ---------- Run + keep alive ---------- */
   const run = () => {
     addBoxes();
@@ -1038,6 +1365,7 @@
     initCards();
     applyFilters();
     enhanceModal();
+    refreshHint();
   };
 
   prefillBooking();
