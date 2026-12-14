@@ -1,8 +1,14 @@
 {
   "manifest_version": 4,
   "name": "FH-Rooms: Extended",
-  "version": "1.3",
+  "version": "1.6",
   "description": "rooms.fh-dortmund.de just usable",
+  "host_permissions": [
+    "https://b.anny.co/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": [

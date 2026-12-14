@@ -57,11 +57,19 @@
         padding:.5rem .75rem; font-size:.875rem; font-weight:500; cursor:pointer; }
       .rcc-box button:hover, #rcc-hint button:hover { background:color-mix(in srgb, var(--rcc-ctl,#171717) 85%, #fff); }
       #rcc-extra { margin-right:1rem; }
-      #rcc-hint, #rcc-chain-out { background:var(--rcc-bg,#fff); color:var(--rcc-fg,#171717); margin-bottom:1rem;
+      #rcc-hint, #rcc-anny, #rcc-chain-out { background:var(--rcc-bg,#fff); color:var(--rcc-fg,#171717); margin-bottom:1rem;
         padding:.5rem 1rem; font-size:.875rem; }
       #rcc-hint { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; border-left:4px solid #f97316; }
       #rcc-hint button { padding:.375rem .625rem; font-size:.8125rem; }
-      #rcc-hint:empty, #rcc-chain-out:empty { display:none; }
+      #rcc-anny { border-left:4px solid #6bb7ff; }
+      .rcc-anny-cal { display:inline-block; margin-top:.375rem; background:var(--rcc-ctl,#171717); color:var(--rcc-ctl-fg,#fff);
+        padding:.375rem .625rem; font-size:.8125rem; font-weight:500; text-decoration:none; }
+      .rcc-anny-cal:hover { background:color-mix(in srgb, var(--rcc-ctl,#171717) 85%, #fff); }
+      #rcc-hint:empty, #rcc-anny:empty, #rcc-chain-out:empty { display:none; }
+      .rcc-box .rcc-anny-cal { margin-top:0; padding:.5rem .75rem; font-size:.875rem; white-space:nowrap; }
+      .rcc-anny-status { display:inline-flex; align-items:center; font-size:.875rem; font-weight:500; white-space:nowrap; }
+      .rcc-anny-status::before { content:''; width:.625rem; height:.625rem; border-radius:50%; margin-right:.375rem;
+        background:var(--rcc-dot,#a3a3a3); }
       .rcc-chain { padding:.5rem 0; border-bottom:1px solid var(--rcc-border,#d4d4d4); }
       .rcc-chain:last-child { border-bottom:0; }
       .rcc-chain-title { font-weight:600; margin-bottom:.25rem; }
@@ -522,15 +530,18 @@
     const peopleBox = buildPeopleBox();
     const typeBox = buildTypeBox();
     const chainBox = buildChainBox();
-    place([timeBox, peopleBox, typeBox, chainBox]);
+    const annyBox = buildAnnyBox();
+    place([timeBox, peopleBox, typeBox, chainBox, annyBox]);
     if (anchor) {
       const extra = document.createElement('div');
       extra.id = 'rcc-extra';
       const hint = document.createElement('div');
       hint.id = 'rcc-hint';
+      const anny = document.createElement('div');
+      anny.id = 'rcc-anny';
       const chainOut = document.createElement('div');
       chainOut.id = 'rcc-chain-out';
-      extra.append(hint, chainOut);
+      extra.append(hint, anny, chainOut);
       anchor.insertAdjacentElement('afterend', extra);
     }
 
@@ -538,7 +549,7 @@
       const container = refBox.parentElement;
       container.style.justifyContent = 'flex-start';
       const others = [...container.children].filter(
-        (c) => c !== refBox && c !== timeBox && c !== peopleBox && c !== typeBox && c !== chainBox && c.id !== 'rcc-extra'
+        (c) => c !== refBox && !c.classList.contains('rcc-box') && c.id !== 'rcc-extra'
       );
       if (others[0]) others[0].style.marginLeft = 'auto';
       refBox.style.marginRight = '1rem';
@@ -1195,16 +1206,18 @@
   };
 
   // Recompute only when something relevant changed (the hint itself mutates the DOM)
-  let hintSig = '';
-  const refreshHint = () => {
-    const { start, end } = getRange();
-    const fv = ['rcc-people-min', 'rcc-people-max', 'rcc-people-desks', 'rcc-type']
+  const filterSig = () =>
+    ['rcc-people-min', 'rcc-people-max', 'rcc-people-desks', 'rcc-type', 'rcc-chain-min', 'rcc-anny-multi']
       .map((id) => {
         const el = document.getElementById(id);
         return el ? (el.type === 'checkbox' ? el.checked : el.value) : '';
       })
       .join('|');
-    const sig = [pageType(), start, end, fv, results.size, dashboardState, cardsReady].join('/');
+
+  let hintSig = '';
+  const refreshHint = () => {
+    const { start, end } = getRange();
+    const sig = [pageType(), start, end, filterSig(), results.size, dashboardState, cardsReady].join('/');
     if (sig === hintSig) return;
     hintSig = sig;
     updateHint();
@@ -1236,13 +1249,22 @@
     return out;
   };
 
+  // anny rooms: free fixed slots (merged back-to-back in multi mode), clipped to [s,e]
+  const annyIntervals = (room, s, e) =>
+    annyRanges(room)
+      .map(([a, b]) => [Math.max(a, s), Math.min(b, e)])
+      .filter(([a, b]) => b > a);
+
+  // anny allows only one booking per day -> at most one anny segment per chain
+  // (unless "Mehrere Buchungen" is switched on)
   const findChains = (data, start, end, minDur, need) => {
     const pass = makeFilter();
     const cand = [];
     data.forEach((room) => {
       if (!pass(room.cap)) return;
-      const iv = freeIntervals(room, start, end, need);
-      if (iv.length) cand.push({ room, iv });
+      const iv = room.anny ? annyIntervals(room, start, end) : freeIntervals(room, start, end, need);
+      // `anny` marks candidates that count against the one-booking-per-day limit
+      if (iv.length) cand.push({ room, iv, anny: Boolean(room.anny) && !annyMulti });
     });
     const times = new Set([start, end]);
     for (let t = Math.ceil(start / CHAIN_STEP) * CHAIN_STEP; t < end; t += CHAIN_STEP) times.add(t);
@@ -1251,17 +1273,18 @@
 
     const fits = (r, a, b) => r.iv.some(([x, y]) => x <= a && y >= b);
     const memo = new Map();
-    // fewest further segments needed to reach `end` from time index i, last room li
-    const f = (i, li) => {
+    // fewest further segments needed to reach `end` from time index i, last room li,
+    // `used` = an anny room is already part of the chain
+    const f = (i, li, used) => {
       if (T[i] === end) return 0;
-      const key = i * 10000 + (li + 1);
+      const key = `${i}|${li}|${used}`;
       if (memo.has(key)) return memo.get(key);
       let best = Infinity;
       for (let j = i + 1; j < T.length; j++) {
         if (T[j] - T[i] < minDur) continue;
         for (let k = 0; k < cand.length; k++) {
-          if (k === li || !fits(cand[k], T[i], T[j])) continue;
-          const v = 1 + f(j, k);
+          if (k === li || (used && cand[k].anny) || !fits(cand[k], T[i], T[j])) continue;
+          const v = 1 + f(j, k, used || cand[k].anny);
           if (v < best) best = v;
         }
       }
@@ -1269,11 +1292,11 @@
       return best;
     };
 
-    const best = f(0, -1);
+    const best = f(0, -1, false);
     if (!isFinite(best)) return [];
     const chains = [];
     const path = [];
-    const dfs = (i, li, left) => {
+    const dfs = (i, li, used, left) => {
       if (chains.length >= CHAIN_LIMIT) return;
       if (T[i] === end) {
         if (left === 0) chains.push(path.slice());
@@ -1283,17 +1306,52 @@
       for (let j = T.length - 1; j > i; j--) { // longest segments first
         if (T[j] - T[i] < minDur) continue;
         for (let k = 0; k < cand.length; k++) {
-          if (k === li || !fits(cand[k], T[i], T[j])) continue;
-          if (f(j, k) !== left - 1) continue;
+          if (k === li || (used && cand[k].anny) || !fits(cand[k], T[i], T[j])) continue;
+          const nextUsed = used || cand[k].anny;
+          if (f(j, k, nextUsed) !== left - 1) continue;
           path.push({ room: cand[k].room, a: T[i], b: T[j] });
-          dfs(j, k, left - 1);
+          dfs(j, k, nextUsed, left - 1);
           path.pop();
           if (chains.length >= CHAIN_LIMIT) return;
         }
       }
     };
-    dfs(0, -1, best);
+    dfs(0, -1, false, best);
     return chains;
+  };
+
+  // One link per segment: FH booking page or anny booking page (new tab)
+  const segmentLink = (room, a, b, need) => {
+    const link = document.createElement('a');
+    if (room.anny) {
+      const slots = annySlotsFor(room, a, b);
+      const list = slots.map(([x, y]) => `${toTime(x)}–${toTime(y)}`).join(', ');
+      const slotText = slots.length > 1 ? `${slots.length} Slots ${list}` : `Slot ${list}`;
+      link.href = annyBookHref(room);
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.title = `Bei anny buchen (${slotText})`;
+      link.textContent = `${toTime(a)}–${toTime(b)}  ${room.label} · anny, ${slotText}`;
+      return link;
+    }
+    const col = freeColumns(room, a, b)[0];
+    const n = Math.min(need, room.columns.length);
+    const desk = n > 1 ? `${n} Plätze frei` : col.name;
+    link.href = segmentHref(room, col, a, b);
+    link.title = `Buchung ${toTime(a)}–${toTime(b)} öffnen`;
+    link.textContent = `${toTime(a)}–${toTime(b)}  ${room.label}${desk ? ` · ${desk}` : ''}`;
+    return link;
+  };
+
+  const chainRow = (chain, title, need) => {
+    const row = document.createElement('div');
+    row.className = 'rcc-chain';
+    const h = document.createElement('div');
+    h.className = 'rcc-chain-title';
+    h.textContent = title;
+    row.appendChild(h);
+    chain.forEach(({ room, a, b }) => row.appendChild(segmentLink(room, a, b, need)));
+    return row;
   };
 
   const renderChains = (out, chains, start, end, minDur, need) => {
@@ -1303,24 +1361,9 @@
       return;
     }
     chains.forEach((chain, idx) => {
-      const row = document.createElement('div');
-      row.className = 'rcc-chain';
-      const h = document.createElement('div');
-      h.className = 'rcc-chain-title';
-      h.textContent = `Kette ${idx + 1} · ${chain.length} Buchung${chain.length > 1 ? 'en' : ''}`;
-      row.appendChild(h);
-      chain.forEach(({ room, a, b }) => {
-        const free = freeColumns(room, a, b);
-        const col = free[0];
-        const n = Math.min(need, room.columns.length);
-        const desk = n > 1 ? `${n} Plätze frei` : col.name;
-        const link = document.createElement('a');
-        link.href = segmentHref(room, col, a, b);
-        link.title = `Buchung ${toTime(a)}–${toTime(b)} öffnen`;
-        link.textContent = `${toTime(a)}–${toTime(b)}  ${room.label}${desk ? ` · ${desk}` : ''}`;
-        row.appendChild(link);
-      });
-      out.appendChild(row);
+      out.appendChild(
+        chainRow(chain, `Kette ${idx + 1} · ${chain.length} Buchung${chain.length > 1 ? 'en' : ''}`, need)
+      );
     });
   };
 
@@ -1351,11 +1394,345 @@
       const { start, end } = getRange();
       const minDur = Math.max(15, Number(dur.value) || 60);
       const need = readNeed();
-      renderChains(out, findChains(data, start, end, minDur, need), start, end, minDur, need);
+      const all = [...data, ...annyRoomData()];
+      renderChains(out, findChains(all, start, end, minDur, need), start, end, minDur, need);
     });
 
     body.append(makeLabel('Min. Dauer (Min.)', 'rcc-chain-min'), dur, btn);
     return box;
+  };
+
+  /* ---------- anny.co: Lernräume (Gruppenräume der Bibliothek) ---------- */
+  // Public JSON API behind https://anny.co/explore/fh-dortmund/resources?o-cat=study-room
+  const ANNY_API = 'https://b.anny.co/api/v1';
+  const ANNY_ORG = 'fh-dortmund';
+  const ANNY_CATEGORY = 'study-room';
+  const ANNY_CAPACITY = 8; // "Kapazität (8)" – not part of the resource list
+  const ANNY_TYPE = 'Lernraum (anny)';
+  const ANNY_DEFAULT_SLOT = 120; // "Reservierung · 2 Stunden"
+  const ANNY_KEY = 'rcc-anny-v1';
+  // false: one booking per day (anny's rule) · true: several consecutive slots / bookings allowed
+  let annyMulti = Boolean(load(ANNY_KEY, { multi: false }).multi);
+
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const isoDate = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const nextDay = (date) => {
+    const [y, m, d] = date.split('-').map(Number);
+    return isoDate(new Date(y, m - 1, d + 1));
+  };
+  // "+01:00" / "+02:00" for the given day (browser time zone = Europe/Berlin)
+  const tzOffset = (date) => {
+    const o = -new Date(`${date}T12:00:00`).getTimezoneOffset();
+    const a = Math.abs(o);
+    return `${o >= 0 ? '+' : '-'}${pad2(Math.floor(a / 60))}:${pad2(a % 60)}`;
+  };
+  const nowMinutes = () => {
+    const n = new Date();
+    return n.getHours() * 60 + n.getMinutes();
+  };
+
+  const annyCalendarHref = (date) =>
+    `https://anny.co/explore/${ANNY_ORG}/resources?o-cat=${ANNY_CATEGORY}&o-v=calendar&o-cv=day&o-cd=${date}`;
+  const annyBookHref = (room) =>
+    `https://anny.co/book/${room.anny.slug}?startDate=${encodeURIComponent(
+      `${room.date}T00:00:00${tzOffset(room.date)}`
+    )}`;
+
+  // Cross-origin request goes through the background worker (host permission for b.anny.co)
+  const annyFetch = (url) =>
+    new Promise((resolve, reject) => {
+      const rt = typeof chrome !== 'undefined' && chrome.runtime;
+      if (rt && rt.sendMessage) {
+        rt.sendMessage({ type: 'rcc-anny-fetch', url }, (res) => {
+          if (rt.lastError || !res) return reject(new Error((rt.lastError && rt.lastError.message) || 'No response'));
+          if (res.ok) resolve(res.data);
+          else reject(new Error(res.error));
+        });
+      } else {
+        fetch(url, { headers: { Accept: 'application/vnd.api+json' } })
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+          .then(resolve, reject);
+      }
+    });
+
+  // Date the current FH page is about
+  const currentDate = () => {
+    if (rooms && rooms.size) return rooms.values().next().value.date;
+    const card = (cards || []).find((c) => c.units && c.units.length);
+    if (card) return card.units[0].date;
+    const m = location.pathname.match(/\/(\d{4}-\d{2}-\d{2})(?:\/|$)/);
+    if (m) return m[1];
+    const dateInput = document.getElementById('date'); // the page's own date picker
+    if (dateInput && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.value)) return dateInput.value;
+    return isoDate(new Date());
+  };
+
+  let annyResources = null; // Promise<[{ id, name, slug }]>
+  const annyDays = new Map(); // date -> { state: 'loading' | 'ok' | 'error', rooms }
+
+  const loadAnnyResources = () => {
+    if (!annyResources) {
+      annyResources = annyFetch(
+        `${ANNY_API}/organizations/${ANNY_ORG}/resources?filter[category]=${ANNY_CATEGORY}&page[size]=50` // API max: 50
+      ).then((j) =>
+        (j.data || []).map((d) => ({ id: Number(d.id), name: d.attributes.name, slug: d.attributes.slug }))
+      );
+    }
+    return annyResources;
+  };
+
+  // calendar-events: "period" = opening hours, everything else (bookings, blockers) = busy
+  const parseAnnyDay = (json, date, resources) => {
+    const isToday = date === isoDate(new Date());
+    const byId = new Map(resources.map((r) => [r.id, { ...r, periods: [], busy: [], dur: ANNY_DEFAULT_SLOT }]));
+    ((json.data && json.data.events) || []).forEach((ev) => {
+      const r = byId.get(Number(ev.resource_id));
+      const s = ev.local_start_date || '';
+      const e = ev.local_end_date || '';
+      if (!r || s.slice(0, 10) !== date) return;
+      const a = toMinutes(s.slice(11, 16));
+      const b = e.slice(0, 10) === date ? toMinutes(e.slice(11, 16)) : 24 * 60;
+      if (ev.type === 'period') {
+        // Not bookable (e.g. beyond the booking horizon). Today it is also false once the
+        // first slot lies in the past, so there the bookings decide.
+        if (ev.is_available === false && !isToday) return;
+        const svc = ((ev.resource_availability_result || {}).serviceAvailabilityResults || [])[0];
+        const d = svc && Number(svc.duration);
+        if (d > 0) r.dur = d <= 24 ? d * 60 : d; // hours
+        r.periods.push([a, b]);
+      } else if (!ev.is_transparent) {
+        r.busy.push([a, b]);
+      }
+    });
+    return [...byId.values()]
+      .filter((r) => r.periods.length)
+      .map((r) => {
+        // Fixed slots from the opening time on (08–10, 10–12, ...)
+        const slots = [];
+        r.periods.forEach(([ps, pe]) => {
+          for (let a = ps; a + r.dur <= pe; a += r.dur) {
+            if (!overlaps(r.busy, a, a + r.dur)) slots.push([a, a + r.dur]);
+          }
+        });
+        return {
+          id: `anny:${r.id}`,
+          label: r.name,
+          cap: { desks: ANNY_CAPACITY, seats: 0, type: ANNY_TYPE },
+          date,
+          roomId: null,
+          columns: [{ name: '', slots: r.busy, deskId: null, roomId: null }],
+          anny: { slug: r.slug, slots },
+        };
+      });
+  };
+
+  // Free slots that have not ended yet
+  const annyLiveSlots = (room) => {
+    if (room.date !== isoDate(new Date())) return room.anny.slots;
+    const now = nowMinutes();
+    return room.anny.slots.filter(([, b]) => b > now);
+  };
+  // Bookable ranges: single slots, or (multi mode) back-to-back free slots merged
+  const annyRanges = (room) => {
+    const slots = annyLiveSlots(room);
+    if (!annyMulti) return slots;
+    const out = [];
+    slots.forEach(([a, b]) => {
+      const last = out[out.length - 1];
+      if (last && last[1] === a) last[1] = b;
+      else out.push([a, b]);
+    });
+    return out;
+  };
+  const annyCoverSlot = (room, a, b) => annyRanges(room).find(([x, y]) => x <= a && y >= b);
+  // The individual 2-hour slots needed to cover [a,b]
+  const annySlotsFor = (room, a, b) => annyLiveSlots(room).filter(([x, y]) => x < b && y > a);
+
+  const loadAnnyDay = (date) => {
+    if (annyDays.has(date)) return;
+    annyDays.set(date, { state: 'loading', rooms: [] });
+    loadAnnyResources()
+      .then((resources) => {
+        if (!resources.length) return [];
+        const q = new URLSearchParams({
+          'filter[compact]': '1',
+          'filter[exclude_child_resources]': '1',
+          'filter[without_availability]': '0',
+          timezone: 'Europe/Berlin',
+          start_date: `${date}T00:00:00${tzOffset(date)}`,
+          end_date: `${nextDay(date)}T00:00:00${tzOffset(nextDay(date))}`,
+        });
+        resources.forEach((r) => q.append('resource_id[]', String(r.id)));
+        return annyFetch(`${ANNY_API}/calendar-events?${q}`).then((j) => parseAnnyDay(j, date, resources));
+      })
+      .then(
+        (list) => annyDays.set(date, { state: 'ok', rooms: list }),
+        (e) => {
+          console.warn('[FH-Rooms] Could not load anny rooms', date, e);
+          annyDays.set(date, { state: 'error', rooms: [] });
+        }
+      )
+      .then(() => refreshAnny());
+  };
+
+  const annyRoomData = () => {
+    const day = annyDays.get(currentDate());
+    return day && day.state === 'ok' ? day.rooms : [];
+  };
+
+  // Notice below the filter boxes: direct anny booking, chain with anny, or free anny slots
+  const updateAnny = () => {
+    const out = document.getElementById('rcc-anny');
+    if (!out) return;
+    out.textContent = '';
+    const pass = makeFilter();
+    const list = annyRoomData().filter((r) => pass(r.cap));
+    if (!list.length) return;
+
+    const { start, end } = getRange();
+    const rangeText = `${toTime(start)}–${toTime(end)}`;
+    const need = readNeed();
+    const date = list[0].date;
+    const inRange = list
+      .map((room) => ({ room, slots: annyLiveSlots(room).filter(([a, b]) => a < end && b > start) }))
+      .filter((x) => x.slots.length);
+    if (!inRange.length) return; // nothing free at anny in the selected range
+
+    const title = document.createElement('div');
+    title.className = 'rcc-chain-title';
+    out.appendChild(title);
+
+    const direct = list.filter((room) => annyCoverSlot(room, start, end));
+    if (direct.length) {
+      title.textContent = `anny: ${direct.length} ${direct.length > 1 ? 'Lernräume' : 'Lernraum'} für ${rangeText} frei`;
+      const row = document.createElement('div');
+      row.className = 'rcc-chain';
+      direct.forEach((room) => row.appendChild(segmentLink(room, start, end, need)));
+      out.appendChild(row);
+    } else {
+      const minEl = document.getElementById('rcc-chain-min');
+      const minDur = Math.max(15, Number(minEl && minEl.value) || 60);
+      const chains = findChains([...(getRoomData() || []), ...list], start, end, minDur, need)
+        .filter((c) => c.some((seg) => seg.room.anny))
+        .slice(0, 2);
+      if (chains.length) {
+        title.textContent = `anny: Buchungskette mit Lernraum für ${rangeText} möglich`;
+        chains.forEach((chain, i) =>
+          out.appendChild(chainRow(chain, `Kette ${i + 1} · ${chain.length} Buchung${chain.length > 1 ? 'en' : ''}`, need))
+        );
+      } else {
+        title.textContent = `anny: freie Lernraum-Slots im Zeitraum ${rangeText}`;
+        const row = document.createElement('div');
+        row.className = 'rcc-chain';
+        inRange.forEach(({ room, slots }) => {
+          const [a, b] = slots[0];
+          const link = segmentLink(room, a, b, need);
+          link.textContent = `${room.label} · ${slots.map(([x, y]) => `${toTime(x)}–${toTime(y)}`).join(', ')}`;
+          row.appendChild(link);
+        });
+        out.appendChild(row);
+      }
+    }
+
+    const cal = document.createElement('a');
+    cal.className = 'rcc-anny-cal';
+    cal.href = annyCalendarHref(date);
+    cal.target = '_blank';
+    cal.rel = 'noopener';
+    cal.textContent = 'Zur anny-Kalenderansicht';
+    out.appendChild(cal);
+  };
+
+  // Filter-row box: is any anny room free in the selected range? + link to the 5-room overview
+  const buildAnnyBox = () => {
+    const { box, body } = makeBox('rcc-anny-box', 'EF44 Bibliothek');
+    const status = document.createElement('span');
+    status.id = 'rcc-anny-status';
+    status.className = 'rcc-anny-status';
+    status.textContent = 'Wird geladen …';
+    const link = document.createElement('a');
+    link.id = 'rcc-anny-link';
+    link.className = 'rcc-anny-cal';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'Übersicht öffnen';
+    link.title = 'anny-Kalenderansicht mit allen Lernräumen öffnen';
+    link.href = annyCalendarHref(currentDate());
+
+    const multi = document.createElement('input');
+    multi.type = 'checkbox';
+    multi.id = 'rcc-anny-multi';
+    multi.checked = annyMulti;
+    multi.addEventListener('change', () => {
+      annyMulti = multi.checked;
+      save(ANNY_KEY, { multi: annyMulti });
+    });
+    const multiLabel = document.createElement('label');
+    multiLabel.className = 'rcc-check';
+    multiLabel.title = 'anny erlaubt offiziell nur 1 Buchung pro Tag. Aktiviert: mehrere Slots hintereinander zählen.';
+    multiLabel.append(multi, document.createTextNode('Mehrere Buchungen'));
+
+    body.style.flexWrap = 'wrap';
+    body.append(status, multiLabel, link);
+    return box;
+  };
+
+  const updateAnnyBox = (date, day) => {
+    const status = document.getElementById('rcc-anny-status');
+    const link = document.getElementById('rcc-anny-link');
+    if (!status || !link) return;
+    link.href = annyCalendarHref(date);
+    const { start, end } = getRange();
+    const rangeText = `${toTime(start)}–${toTime(end)}`;
+    let text;
+    let color = GRAY;
+    let title = rangeText;
+    if (!day || day.state === 'loading') {
+      text = 'Wird geladen …';
+    } else if (day.state === 'error') {
+      text = 'Nicht erreichbar';
+    } else if (!day.rooms.length) {
+      text = 'Nicht buchbar';
+      title = 'An diesem Tag geschlossen oder (noch) nicht buchbar';
+    } else {
+      const free = day.rooms.filter((r) => annyCoverSlot(r, start, end));
+      const partly = day.rooms.filter((r) => annyLiveSlots(r).some(([a, b]) => a < end && b > start));
+      if (free.length) {
+        text = `${free.length} von ${day.rooms.length} frei`;
+        color = GREEN;
+        title = `Frei ${rangeText}: ${free.map((r) => r.label).join(', ')}`;
+      } else if (partly.length) {
+        text = 'Nur teilweise frei';
+        color = '#f59e0b';
+        title = `Kein Raum für ganz ${rangeText} ${
+          annyMulti ? 'frei' : 'mit einer Buchung (fester 2-Std.-Slot) abdeckbar'
+        }, aber freie Slots in: ${partly
+          .map((r) => r.label)
+          .join(', ')}`;
+      } else {
+        text = 'Kein Raum frei';
+        color = RED;
+      }
+    }
+    if (status.textContent !== text) status.textContent = text;
+    status.style.setProperty('--rcc-dot', color);
+    status.title = title;
+  };
+
+  let annySig = '';
+  const refreshAnny = () => {
+    if (!document.getElementById('rcc-anny') && !document.getElementById('rcc-anny-status')) return;
+    const date = currentDate();
+    loadAnnyDay(date);
+    const { start, end } = getRange();
+    const day = annyDays.get(date);
+    // Minute changes matter today (slots expire)
+    const sig = [date, day && day.state, start, end, filterSig(), results.size, dashboardState, cardsReady,
+      date === isoDate(new Date()) ? Math.floor(nowMinutes() / 5) : ''].join('/');
+    if (sig === annySig) return;
+    annySig = sig;
+    updateAnnyBox(date, day);
+    updateAnny();
   };
 
   /* ---------- Run + keep alive ---------- */
@@ -1366,7 +1743,21 @@
     applyFilters();
     enhanceModal();
     refreshHint();
+    refreshAnny();
   };
+
+  // Time / filter changes don't always touch the DOM -> refresh the notices explicitly
+  const refreshNotices = () =>
+    setTimeout(() => {
+      refreshHint();
+      refreshAnny();
+    }, 0);
+  document.addEventListener('rcc:timechange', refreshNotices);
+  ['input', 'change'].forEach((type) =>
+    document.addEventListener(type, (ev) => {
+      if (ev.target && ev.target.id && ev.target.id.startsWith('rcc-')) refreshNotices();
+    })
+  );
 
   prefillBooking();
   run();
